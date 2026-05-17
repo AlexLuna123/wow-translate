@@ -25,10 +25,35 @@ target_include_directories(WoWTranslate PRIVATE
     third_party
 )
 
-# MinHook library setup - Force 32-bit for WoW compatibility
-set(MINHOOK_LIB "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MinHook.x86.lib")
+# MinHook - build from source to always match the current MSVC toolset.
+# This avoids the C1900 IL version mismatch caused by linking a pre-built
+# MinHook.x86.lib compiled with a different MSVC update.
+set(MINHOOK_SRC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook-master/src")
 
-# Link libraries - adding winhttp for translation functionality
+if(EXISTS "${MINHOOK_SRC}/hook.c")
+    add_library(minhook STATIC
+        ${MINHOOK_SRC}/hook.c
+        ${MINHOOK_SRC}/buffer.c
+        ${MINHOOK_SRC}/trampoline.c
+        ${MINHOOK_SRC}/hde/hde32.c
+        ${MINHOOK_SRC}/hde/hde64.c
+    )
+    target_include_directories(minhook PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook-master/include
+    )
+    # Match runtime to the parent project
+    set_property(TARGET minhook PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+    message(STATUS "Building MinHook from source: ${MINHOOK_SRC}")
+    add_compile_definitions(MINHOOK_AVAILABLE)
+    set(MINHOOK_TARGET minhook)
+else()
+    message(WARNING "MinHook source not found at ${MINHOOK_SRC} - hooks disabled")
+    set(MINHOOK_TARGET "")
+endif()
+
+# Link libraries - winhttp for LibreTranslate HTTP calls
 target_link_libraries(WoWTranslate PRIVATE
     kernel32
     user32
@@ -36,14 +61,11 @@ target_link_libraries(WoWTranslate PRIVATE
     winhttp
 )
 
-# Add MinHook if available
-if(EXISTS ${MINHOOK_LIB})
-    target_link_libraries(WoWTranslate PRIVATE ${MINHOOK_LIB})
-    message(STATUS "Using MinHook library: ${MINHOOK_LIB}")
-    add_compile_definitions(MINHOOK_AVAILABLE)
-else()
-    message(WARNING "MinHook library not found: ${MINHOOK_LIB}")
-    message(WARNING "Download from: https://github.com/TsudaKageyu/minhook/releases")
+if(MINHOOK_TARGET)
+    target_link_libraries(WoWTranslate PRIVATE ${MINHOOK_TARGET})
+    target_include_directories(WoWTranslate PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook-master/include
+    )
 endif()
 
 # Compiler-specific settings

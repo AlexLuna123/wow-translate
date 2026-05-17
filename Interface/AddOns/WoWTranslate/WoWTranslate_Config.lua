@@ -316,7 +316,7 @@ CreateHeader("API Settings", Y_API_HEADER)
 
 local apiLabel = configFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 apiLabel:SetPoint("TOPLEFT", configFrame, "TOPLEFT", 25, Y_API_LABEL)
-apiLabel:SetText("WoWTranslate API Key:")  -- Updated label
+apiLabel:SetText("LibreTranslate URL (optional):")
 
 local apiDisplay = configFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 apiDisplay:SetPoint("LEFT", apiLabel, "RIGHT", 10, 0)
@@ -351,47 +351,49 @@ applyApiBtn:SetWidth(70)
 applyApiBtn:SetHeight(26)
 applyApiBtn:SetText("Apply")
 applyApiBtn:SetScript("OnClick", function()
-    local newKey = configFrame.elements.apiEdit:GetText()
-    if newKey and newKey ~= "" then
-        WoWTranslateDB.apiKey = newKey
-        WoWTranslate_TempConfig.apiKey = newKey
-        if WoWTranslate_API and WoWTranslate_API.SetKey then
-            local success, err = WoWTranslate_API.SetKey(newKey)
-            if success then
-                DEFAULT_CHAT_FRAME:AddMessage("|cFF00FF00[WoWTranslate] API key applied!|r")
-            else
-                DEFAULT_CHAT_FRAME:AddMessage("|cFFFF0000[WoWTranslate] Failed: " .. (err or "unknown") .. "|r")
-            end
+    local newUrl = configFrame.elements.apiEdit:GetText()
+    -- Empty = use default http://127.0.0.1:5000
+    local url = (newUrl and newUrl ~= "") and newUrl or ""
+    WoWTranslateDB.apiKey = url
+    WoWTranslate_TempConfig.apiKey = url
+    if WoWTranslate_API and WoWTranslate_API.SetKey then
+        local success, err = WoWTranslate_API.SetKey(url)
+        if success then
+            local display = (url == "") and "http://127.0.0.1:5000" or url
+            DEFAULT_CHAT_FRAME:AddMessage("|cFF00FF00[WoWTranslate] Connected to LibreTranslate at " .. display .. "|r")
+        else
+            DEFAULT_CHAT_FRAME:AddMessage("|cFFFF0000[WoWTranslate] Failed to connect: " .. (err or "unknown") .. "|r")
         end
-        configFrame.elements.apiDisplay:SetText(MaskApiKey(newKey))
-        configFrame.elements.apiEdit:SetText("")
-        configFrame.elements.apiEdit:ClearFocus()
     end
+    local display = (url == "") and "(default localhost)" or url
+    configFrame.elements.apiDisplay:SetText(display)
+    configFrame.elements.apiEdit:SetText("")
+    configFrame.elements.apiEdit:ClearFocus()
 end)
 
--- Credits Display (NEW in v0.10)
+-- Backend Status Display
 local creditsLabel = configFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 creditsLabel:SetPoint("TOPLEFT", configFrame, "TOPLEFT", 25, Y_CREDITS)
-creditsLabel:SetText("Credits Remaining:")
+creditsLabel:SetText("Translation Backend:")
 
 local creditsDisplay = configFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 creditsDisplay:SetPoint("LEFT", creditsLabel, "RIGHT", 10, 0)
-creditsDisplay:SetWidth(100)
+creditsDisplay:SetWidth(200)
 creditsDisplay:SetJustifyH("LEFT")
-creditsDisplay:SetText("Unknown")
+creditsDisplay:SetTextColor(0.2, 0.8, 0.2)  -- Green
+creditsDisplay:SetText("Free (LibreTranslate)")
 configFrame.elements.creditsDisplay = creditsDisplay
 
--- Credits warning indicator
+-- Hidden placeholder so RefreshUI doesn't error on creditsWarning
 local creditsWarning = configFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 creditsWarning:SetPoint("LEFT", creditsDisplay, "RIGHT", 10, 0)
-creditsWarning:SetTextColor(1, 0.5, 0)  -- Orange
 creditsWarning:SetText("")
 configFrame.elements.creditsWarning = creditsWarning
 
--- Cache Savings Display (session-based)
+-- Cache Hits Display (session-based, character count only)
 local savingsLabel = configFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 savingsLabel:SetPoint("TOPLEFT", configFrame, "TOPLEFT", 25, Y_CREDITS - 18)
-savingsLabel:SetText("Session Savings:")
+savingsLabel:SetText("Cache Hits:")
 
 local savingsDisplay = configFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 savingsDisplay:SetPoint("LEFT", savingsLabel, "RIGHT", 10, 0)
@@ -485,30 +487,22 @@ local function RefreshUI()
     local cfg = WoWTranslate_TempConfig
 
     if e.apiDisplay then
-        e.apiDisplay:SetText(MaskApiKey(cfg.apiKey or ""))
+        local url = cfg.apiKey or ""
+        e.apiDisplay:SetText((url == "") and "(default localhost)" or url)
     end
     if e.apiEdit then
         e.apiEdit:SetText("")
     end
 
-    -- Update credits display
+    -- Backend is always free with LibreTranslate
     if e.creditsDisplay then
-        if WoWTranslate_API and WoWTranslate_API.GetCreditsFormatted then
-            e.creditsDisplay:SetText(WoWTranslate_API.GetCreditsFormatted())
-
-            -- Show warning if credits are low
-            if WoWTranslate_API.IsCreditsLow and WoWTranslate_API.IsCreditsLow() then
-                e.creditsWarning:SetText("(Low - add credits soon!)")
-            else
-                e.creditsWarning:SetText("")
-            end
-        else
-            e.creditsDisplay:SetText("Unknown")
-            e.creditsWarning:SetText("")
-        end
+        e.creditsDisplay:SetText("Free (LibreTranslate)")
+    end
+    if e.creditsWarning then
+        e.creditsWarning:SetText("")
     end
 
-    -- Update cache savings display
+    -- Update cache hits display
     if e.savingsDisplay then
         if WoWTranslate_API and WoWTranslate_API.GetCacheSavingsFormatted then
             e.savingsDisplay:SetText(WoWTranslate_API.GetCacheSavingsFormatted())
@@ -573,22 +567,13 @@ creditsUpdateFrame:SetScript("OnUpdate", function()
         creditsUpdateElapsed = 0
 
         local e = configFrame.elements
-        if WoWTranslate_API then
-            -- Update credits
-            if e.creditsDisplay and WoWTranslate_API.GetCreditsFormatted then
-                e.creditsDisplay:SetText(WoWTranslate_API.GetCreditsFormatted())
-            end
-            if e.creditsWarning then
-                if WoWTranslate_API.IsCreditsLow and WoWTranslate_API.IsCreditsLow() then
-                    e.creditsWarning:SetText("(Low - add credits soon!)")
-                else
-                    e.creditsWarning:SetText("")
-                end
-            end
-            -- Update cache savings
-            if e.savingsDisplay and WoWTranslate_API.GetCacheSavingsFormatted then
-                e.savingsDisplay:SetText(WoWTranslate_API.GetCacheSavingsFormatted())
-            end
+        -- Backend label is always static for LibreTranslate
+        if e.creditsDisplay then
+            e.creditsDisplay:SetText("Free (LibreTranslate)")
+        end
+        -- Update cache hits display
+        if WoWTranslate_API and e.savingsDisplay and WoWTranslate_API.GetCacheSavingsFormatted then
+            e.savingsDisplay:SetText(WoWTranslate_API.GetCacheSavingsFormatted())
         end
     end
 end)
@@ -599,9 +584,6 @@ end)
 function WoWTranslate_ShowConfig()
     LoadTempConfig()
     RefreshUI()
-    if WoWTranslate_API and WoWTranslate_API.FetchCredits then
-        WoWTranslate_API.FetchCredits()
-    end
     configFrame:Show()
 end
 

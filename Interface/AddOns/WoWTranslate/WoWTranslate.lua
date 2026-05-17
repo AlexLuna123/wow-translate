@@ -112,6 +112,7 @@ local defaults = {
     incomingToLang = "en",
     outgoingFromLang = "en",
     outgoingToLang = "zh",
+    showOriginal = true,
 }
 
 -- ============================================================================
@@ -690,6 +691,38 @@ local function ReconstructMessage(segments, translatedText)
 end
 
 -- ============================================================================
+-- CHAT HEADER EXTRACTION
+-- ============================================================================
+-- Splits a chat line into its header (e.g. "[G] [Player]: ") and the message body
+local function SplitHeaderAndMessage(text)
+    local pos1 = string.find(text, ": ", 1, true)
+    local pos2 = string.find(text, "\239\188\154", 1, true) -- UTF-8 Chinese colon
+    local pos3 = string.find(text, "\163\186", 1, true) -- GBK Chinese colon
+    
+    local candidates = {}
+    if pos1 then table.insert(candidates, {pos = pos1, len = 2}) end
+    if pos2 then table.insert(candidates, {pos = pos2, len = 3}) end
+    if pos3 then table.insert(candidates, {pos = pos3, len = 2}) end
+    
+    local bestPos = nil
+    local bestLen = 0
+    for _, cand in ipairs(candidates) do
+        if not bestPos or cand.pos < bestPos then
+            bestPos = cand.pos
+            bestLen = cand.len
+        end
+    end
+    
+    if not bestPos then
+        return "", text
+    end
+    
+    local header = string.sub(text, 1, bestPos + bestLen - 1)
+    local msg = string.sub(text, bestPos + bestLen)
+    return header, msg
+end
+
+-- ============================================================================
 -- CHAT FRAME HOOKING
 -- ============================================================================
 
@@ -771,8 +804,11 @@ local function HookChatFrames()
                     end
                 end
 
-                -- Split into segments (text and hyperlinks)
-                local segments = SplitIntoSegments(text)
+                -- Split header and message body
+                local headerText, msgBody = SplitHeaderAndMessage(text)
+
+                -- Split into segments (text and hyperlinks) only for the message body
+                local segments = SplitIntoSegments(msgBody)
 
                 DebugLog("Segments found:", table.getn(segments))
                 for idx, seg in ipairs(segments) do
@@ -801,11 +837,20 @@ local function HookChatFrames()
                 DebugLog("To translate:", string.sub(textToTranslate, 1, 50))
 
                 -- Check cache first
-                local cached, found = WoWTranslate_CacheGet(text)
+                local cached, found = WoWTranslate_CacheGet(msgBody)
                 if found then
                     DebugLog("Cache hit")
-                    WoWTranslate_API.TrackCacheHit(string.len(text))
-                    frameOriginalAddMessage(self, cached, r, g, b, id, holdTime)
+                    WoWTranslate_API.TrackCacheHit(string.len(msgBody))
+                    
+                    local finalText = headerText .. ReconstructMessage(segments, cached)
+                    
+                    if WoWTranslateDB.showOriginal then
+                        -- Show original, then translation below it
+                        frameOriginalAddMessage(self, text, r, g, b, id, holdTime)
+                        frameOriginalAddMessage(self, "|cFF00FF00[WT] |r" .. finalText, r, g, b, id, holdTime)
+                    else
+                        frameOriginalAddMessage(self, finalText, r, g, b, id, holdTime)
+                    end
                     return
                 end
 
@@ -818,6 +863,8 @@ local function HookChatFrames()
                         frame = self,
                         originalAddMessage = frameOriginalAddMessage,
                         originalText = text,
+                        headerText = headerText,
+                        msgBody = msgBody,
                         segments = segments,
                         r = r,
                         g = g,
@@ -838,7 +885,8 @@ local function HookChatFrames()
                                 DebugLog("API returned:", string.sub(translation, 1, 50))
 
                                 -- Reconstruct with original hyperlinks
-                                local finalText = ReconstructMessage(pending.segments, translation)
+                                local reconstructedMsg = ReconstructMessage(pending.segments, translation)
+                                local finalText = pending.headerText .. reconstructedMsg
 
                                 DebugLog("Final:", string.sub(finalText, 1, 100))
 
@@ -849,8 +897,15 @@ local function HookChatFrames()
                                     DebugLog("WARNING: Final missing link markers!")
                                 end
 
-                                WoWTranslate_CacheSave(pending.originalText, finalText)
-                                pending.originalAddMessage(pending.frame, finalText, pending.r, pending.g, pending.b, pending.id, pending.holdTime)
+                                WoWTranslate_CacheSave(pending.msgBody, translation)
+                                
+                                if WoWTranslateDB.showOriginal then
+                                    -- Show original, then translation below it
+                                    pending.originalAddMessage(pending.frame, pending.originalText, pending.r, pending.g, pending.b, pending.id, pending.holdTime)
+                                    pending.originalAddMessage(pending.frame, "|cFF00FF00[WT] |r" .. finalText, pending.r, pending.g, pending.b, pending.id, pending.holdTime)
+                                else
+                                    pending.originalAddMessage(pending.frame, finalText, pending.r, pending.g, pending.b, pending.id, pending.holdTime)
+                                end
                             else
                                 DebugLog("API error:", err)
                                 -- Check for credit-related errors and show warning
@@ -1358,6 +1413,22 @@ SlashCmdList["WOWTRANSLATE"] = function(msg)
         end)
 
     -- =====================================================================
+    -- DISPLAY COMMANDS
+    -- =====================================================================
+    elseif cmd == "original" then
+        if arg == "on" or arg == "enable" then
+            WoWTranslateDB.showOriginal = true
+            DEFAULT_CHAT_FRAME:AddMessage("|cFF00FF00[WoWTranslate] Original text display enabled|r")
+        elseif arg == "off" or arg == "disable" then
+            WoWTranslateDB.showOriginal = false
+            DEFAULT_CHAT_FRAME:AddMessage("|cFFFF0000[WoWTranslate] Original text display disabled|r")
+        else
+            local status = WoWTranslateDB.showOriginal and "|cFF00FF00ON|r" or "|cFFFF0000OFF|r"
+            DEFAULT_CHAT_FRAME:AddMessage("[WoWTranslate] Original text display: " .. status)
+            DEFAULT_CHAT_FRAME:AddMessage("  Usage: /wt original on|off")
+        end
+
+    -- =====================================================================
     -- CONFIGURATION UI COMMANDS
     -- =====================================================================
     elseif cmd == "show" or cmd == "config" or cmd == "options" then
@@ -1375,6 +1446,7 @@ SlashCmdList["WOWTRANSLATE"] = function(msg)
         DEFAULT_CHAT_FRAME:AddMessage("  /wt status - Show status")
         DEFAULT_CHAT_FRAME:AddMessage("  /wt clearcache - Clear cache")
         DEFAULT_CHAT_FRAME:AddMessage("  /wt debug - Toggle debug mode")
+        DEFAULT_CHAT_FRAME:AddMessage("  /wt original on|off - Show both original text and translation")
         DEFAULT_CHAT_FRAME:AddMessage("  -- Outgoing --")
         DEFAULT_CHAT_FRAME:AddMessage("  /wt outgoing on|off - Toggle outgoing translation")
         DEFAULT_CHAT_FRAME:AddMessage("  /wt outchannel [type] - Show/toggle channel settings")

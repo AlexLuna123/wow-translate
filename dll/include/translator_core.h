@@ -10,12 +10,6 @@
 #include <thread>
 #include <atomic>
 
-// Translation provider mode
-enum class TranslationProvider {
-    PROXY = 0,          // WoWTranslate proxy server (default)
-    GOOGLE_DIRECT = 1   // Direct Google Translate API (user's own key)
-};
-
 // Translation result codes
 enum class TranslationResult {
     SUCCESS = 0,
@@ -64,20 +58,18 @@ struct CacheEntry {
 };
 
 // Translation client class with async support
+// Connects to a LibreTranslate instance (default: http://127.0.0.1:5000)
 class TranslationClient {
 private:
     HINTERNET hSession;
     HINTERNET hConnect;
-    std::string apiKey;
     std::unordered_map<std::string, CacheEntry> cache;
     bool initialized;
 
     // Server configuration
     std::string serverHost;
     int serverPort;
-
-    // Provider mode
-    TranslationProvider provider;
+    bool useHttps;  // false for localhost LibreTranslate
 
     // Async translation support
     std::queue<AsyncRequest> requestQueue;
@@ -87,15 +79,12 @@ private:
     std::thread workerThread;
     std::atomic<bool> running;
 
-    // Credits tracking (from server response)
-    double creditsRemaining;
-
     static const DWORD CACHE_EXPIRY_MS = 3600000; // 1 hour (DLL cache)
     static const size_t MAX_CACHE_SIZE = 500;
 
     // Helper methods
     std::string UrlEncode(const std::string& text);
-    std::string HttpsRequest(const std::string& host, const std::string& path, const std::string& postData);
+    std::string HttpRequest(const std::string& host, const std::string& path, const std::string& postData);
     std::string ParseTranslationResponse(const std::string& jsonResponse);
     std::string GenerateCacheKey(const std::string& text, const std::string& sourceLang, const std::string& targetLang);
     void CleanExpiredCache();
@@ -107,19 +96,16 @@ public:
     TranslationClient();
     ~TranslationClient();
 
-    bool Initialize(const std::string& key);
-    bool InitializeGoogleDirect(const std::string& googleApiKey);
+    // Initialize connection to LibreTranslate server
+    // host: hostname or IP (default "127.0.0.1")
+    // port: port number (default 5000)
+    // https: use HTTPS (default false for localhost)
+    bool Initialize(const std::string& host = "127.0.0.1", int port = 5000, bool https = false);
     void Cleanup();
     bool IsInitialized() const { return initialized; }
 
     // Server info
     std::string GetServerInfo() const;
-
-    // Provider
-    TranslationProvider GetProvider() const { return provider; }
-
-    // Credits tracking
-    double GetCreditsRemaining() const { return creditsRemaining; }
 
     // Synchronous translation with configurable language direction
     TranslationResult TranslateText(const std::string& text, std::string& result,

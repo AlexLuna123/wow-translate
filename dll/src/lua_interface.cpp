@@ -1,5 +1,6 @@
 // lua_interface.cpp - Lua interface for WoWTranslate
 // Handles DLL communication and async translation via UnitXP hook
+// Backend: LibreTranslate (http://127.0.0.1:5000) - free and open source
 
 #include <windows.h>
 #include <string>
@@ -31,17 +32,17 @@ typedef int (__fastcall* LUA_ISNUMBER)(void* L, int index);
 typedef int (__fastcall* LUA_ISSTRING)(void* L, int index);
 
 // Memory addresses for WoW 1.12 Lua functions (from working UnitXP_SP3)
-static auto p_GetContext = reinterpret_cast<GETCONTEXT>(0x7040D0);
-static auto p_lua_pushstring = reinterpret_cast<LUA_PUSHSTRING>(0x006F3890);
+static auto p_GetContext    = reinterpret_cast<GETCONTEXT>    (0x7040D0);
+static auto p_lua_pushstring  = reinterpret_cast<LUA_PUSHSTRING> (0x006F3890);
 static auto p_lua_pushboolean = reinterpret_cast<LUA_PUSHBOOLEAN>(0x006F39F0);
-static auto p_lua_pushnumber = reinterpret_cast<LUA_PUSHNUMBER>(0x006F3810);
-static auto p_lua_pushnil = reinterpret_cast<LUA_PUSHNIL>(0x006F37F0);
-static auto p_lua_tostring = reinterpret_cast<LUA_TOSTRING>(0x006F3690);
-static auto p_lua_tonumber = reinterpret_cast<LUA_TONUMBER>(0x006F3620);
-static auto p_lua_toboolean = reinterpret_cast<LUA_TOBOOLEAN>(0x6F3660);
-static auto p_lua_gettop = reinterpret_cast<LUA_GETTOP>(0x006F3070);
-static auto p_lua_isnumber = reinterpret_cast<LUA_ISNUMBER>(0x006F34D0);
-static auto p_lua_isstring = reinterpret_cast<LUA_ISSTRING>(0x6F3510);
+static auto p_lua_pushnumber  = reinterpret_cast<LUA_PUSHNUMBER> (0x006F3810);
+static auto p_lua_pushnil     = reinterpret_cast<LUA_PUSHNIL>    (0x006F37F0);
+static auto p_lua_tostring    = reinterpret_cast<LUA_TOSTRING>   (0x006F3690);
+static auto p_lua_tonumber    = reinterpret_cast<LUA_TONUMBER>   (0x006F3620);
+static auto p_lua_toboolean   = reinterpret_cast<LUA_TOBOOLEAN>  (0x6F3660);
+static auto p_lua_gettop      = reinterpret_cast<LUA_GETTOP>     (0x006F3070);
+static auto p_lua_isnumber    = reinterpret_cast<LUA_ISNUMBER>   (0x006F34D0);
+static auto p_lua_isstring    = reinterpret_cast<LUA_ISSTRING>   (0x6F3510);
 
 // Hook target - we hook the UnitXP function
 static auto p_UnitXP = reinterpret_cast<LUA_CFUNCTION>(0x517350);
@@ -114,14 +115,17 @@ bool lua_isstring(void* L, int index) {
     return p_lua_isstring(L, index) != 0;
 }
 
+// ============================================================================
 // Main WoWTranslate command handler
 // Commands:
-//   UnitXP("WoWTranslate", "ping") -> "pong"
-//   UnitXP("WoWTranslate", "setkey", apiKey) -> "ok" or error
-//   UnitXP("WoWTranslate", "translate_async", requestId, text) -> "ok" or error
-//   UnitXP("WoWTranslate", "poll") -> "requestId|translation|error|credits" or ""
-//   UnitXP("WoWTranslate", "status") -> status string
-//   UnitXP("WoWTranslate", "credits") -> get credits remaining
+//   UnitXP("WoWTranslate", "ping")                              -> "pong"
+//   UnitXP("WoWTranslate", "version")                          -> version string
+//   UnitXP("WoWTranslate", "setkey", url)                      -> "ok" (connects to LibreTranslate URL)
+//   UnitXP("WoWTranslate", "translate_async", reqId, text, src, tgt) -> "ok" or error
+//   UnitXP("WoWTranslate", "poll")                             -> "reqId|translation|error" or ""
+//   UnitXP("WoWTranslate", "translate", text, src, tgt)        -> translated string or error
+//   UnitXP("WoWTranslate", "status")                           -> status string
+// ============================================================================
 int __fastcall detoured_UnitXP(void* L) {
     try {
         if (lua_gettop(L) >= 1) {
@@ -134,110 +138,101 @@ int __fastcall detoured_UnitXP(void* L) {
                 if (lua_gettop(L) >= 2) {
                     string subcmd{ lua_tostring(L, 2) };
 
+                    // ----------------------------------------------------------------
                     // PING - Check if DLL is loaded
+                    // ----------------------------------------------------------------
                     if (subcmd == "ping") {
                         lua_pushstring(L, "pong");
                         LOG_DEBUG("Ping -> Pong");
                         return 1;
                     }
 
+                    // ----------------------------------------------------------------
                     // VERSION - Get version string
+                    // ----------------------------------------------------------------
                     else if (subcmd == "version") {
-                        lua_pushstring(L, "WoWTranslate v0.2 - Multi-language Translation via Proxy Server");
+                        lua_pushstring(L, "WoWTranslate v0.3 - LibreTranslate (Free & Open Source)");
                         return 1;
                     }
 
-                    // SET_PROVIDER - Switch to Google Direct or proxy mode
-                    else if (subcmd == "set_provider") {
-                        if (lua_gettop(L) >= 3) {
-                            string providerName{ lua_tostring(L, 3) };
-
-                            if (providerName == "google") {
-                                if (lua_gettop(L) >= 4) {
-                                    string googleKey{ lua_tostring(L, 4) };
-
-                                    // Create/reinitialize translator for Google Direct
-                                    g_translator = make_unique<TranslationClient>();
-                                    if (g_translator->InitializeGoogleDirect(googleKey)) {
-                                        lua_pushstring(L, "ok");
-                                        LOG_INFO("Switched to Google Direct mode");
-                                    } else {
-                                        lua_pushstring(L, "error|failed to connect to Google");
-                                        LOG_ERROR("Google Direct initialization failed");
-                                    }
-                                } else {
-                                    lua_pushstring(L, "error|Google API key required");
-                                }
-                            } else {
-                                // Switch back to proxy mode
-                                g_translator = make_unique<TranslationClient>();
-                                lua_pushstring(L, "ok");
-                                LOG_INFO("Switched to Proxy mode");
-                            }
-                            return 1;
-                        }
-                        lua_pushstring(L, "error|provider name required");
-                        return 1;
-                    }
-
+                    // ----------------------------------------------------------------
                     // STATUS - Get current status
+                    // ----------------------------------------------------------------
                     else if (subcmd == "status") {
-                        string status = "WoWTranslate Status: DLL Active, Translator ";
-                        status += (g_translator && g_translator->IsInitialized()) ? "Ready" : "Not Ready";
-                        if (g_translator) {
+                        string status = "WoWTranslate Status: DLL Active, LibreTranslate ";
+                        status += (g_translator && g_translator->IsInitialized()) ? "Ready" : "Not Connected";
+                        if (g_translator && g_translator->IsInitialized()) {
                             status += ", Server: " + g_translator->GetServerInfo();
                             status += ", Pending: " + to_string(g_translator->GetPendingCount());
-                            double credits = g_translator->GetCreditsRemaining();
-                            if (credits >= 0) {
-                                status += ", Credits: " + to_string(static_cast<int>(credits)) + " cents";
-                            }
                         }
                         lua_pushstring(L, status);
                         return 1;
                     }
 
-                    // SETKEY - Set the WoWTranslate API key
+                    // ----------------------------------------------------------------
+                    // SETKEY - Repurposed: initialize/re-initialize the LibreTranslate
+                    // connection. Accepts an optional URL string:
+                    //   ""                   -> use default http://127.0.0.1:5000
+                    //   "http://host:port"   -> use custom host/port
+                    // The "key" concept is kept for Lua backward compatibility.
+                    // ----------------------------------------------------------------
                     else if (subcmd == "setkey") {
+                        string urlArg = "";
                         if (lua_gettop(L) >= 3) {
-                            string apiKey{ lua_tostring(L, 3) };
-
-                            if (g_translator && g_translator->Initialize(apiKey)) {
-                                lua_pushstring(L, "ok");
-                                LOG_INFO("API key set successfully");
-                            } else {
-                                lua_pushstring(L, "error|initialization failed");
-                                LOG_ERROR("Failed to initialize with API key");
-                            }
-                            return 1;
+                            urlArg = lua_tostring(L, 3);
                         }
-                        lua_pushstring(L, "error|API key required");
-                        return 1;
-                    }
 
-                    // CREDITS - Get credits remaining
-                    else if (subcmd == "credits") {
-                        if (g_translator) {
-                            double credits = g_translator->GetCreditsRemaining();
-                            if (credits >= 0) {
-                                lua_pushnumber(L, credits);
-                            } else {
-                                lua_pushstring(L, "unknown");
+                        string host = "127.0.0.1";
+                        int port = 5000;
+                        bool https = false;
+
+                        // Parse optional URL (e.g. "http://192.168.1.5:5000")
+                        if (!urlArg.empty()) {
+                            // Detect HTTPS
+                            if (urlArg.find("https://") == 0) {
+                                https = true;
+                                urlArg = urlArg.substr(8);
+                            } else if (urlArg.find("http://") == 0) {
+                                urlArg = urlArg.substr(7);
                             }
+                            // Split host:port
+                            size_t colonPos = urlArg.rfind(':');
+                            if (colonPos != string::npos) {
+                                host = urlArg.substr(0, colonPos);
+                                try {
+                                    port = stoi(urlArg.substr(colonPos + 1));
+                                } catch (...) {
+                                    port = 5000;
+                                }
+                            } else if (!urlArg.empty()) {
+                                host = urlArg;
+                            }
+                        }
+
+                        if (!g_translator) {
+                            g_translator = make_unique<TranslationClient>();
+                        }
+
+                        if (g_translator->Initialize(host, port, https)) {
+                            lua_pushstring(L, "ok");
+                            LOG_INFO("Connected to LibreTranslate at " + g_translator->GetServerInfo());
                         } else {
-                            lua_pushstring(L, "error|translator not available");
+                            lua_pushstring(L, "error|failed to connect to LibreTranslate");
+                            LOG_ERROR("Failed to connect to LibreTranslate");
                         }
                         return 1;
                     }
 
+                    // ----------------------------------------------------------------
                     // TRANSLATE_ASYNC - Queue async translation request
                     // Args: requestId, text, [sourceLang], [targetLang]
-                    // Optional language params default to zh->en for backward compatibility
+                    // Default: zh -> en
+                    // ----------------------------------------------------------------
                     else if (subcmd == "translate_async") {
                         if (lua_gettop(L) >= 4) {
                             string requestId{ lua_tostring(L, 3) };
                             string text{ lua_tostring(L, 4) };
 
-                            // Optional language parameters (default zh->en for backward compat)
                             string sourceLang = "zh";
                             string targetLang = "en";
                             if (lua_gettop(L) >= 6) {
@@ -246,7 +241,7 @@ int __fastcall detoured_UnitXP(void* L) {
                             }
 
                             if (!g_translator || !g_translator->IsInitialized()) {
-                                lua_pushstring(L, "error|translator not initialized");
+                                lua_pushstring(L, "error|LibreTranslate not initialized");
                                 return 1;
                             }
 
@@ -267,8 +262,11 @@ int __fastcall detoured_UnitXP(void* L) {
                         return 1;
                     }
 
+                    // ----------------------------------------------------------------
                     // POLL - Poll for completed translation
-                    // Returns: "requestId|translation|error|credits" or ""
+                    // Returns: "requestId|translation|error" or ""
+                    // (No credits field - LibreTranslate is free)
+                    // ----------------------------------------------------------------
                     else if (subcmd == "poll") {
                         if (!g_translator) {
                             lua_pushstring(L, "");
@@ -277,12 +275,10 @@ int __fastcall detoured_UnitXP(void* L) {
 
                         string requestId, translation, error;
                         if (g_translator->PollResult(requestId, translation, error)) {
-                            // Format: requestId|translation|error|credits
-                            double credits = g_translator->GetCreditsRemaining();
-                            string creditsStr = (credits >= 0) ? to_string(static_cast<int>(credits)) : "";
-                            string result = requestId + "|" + translation + "|" + error + "|" + creditsStr;
+                            // Format: requestId|translation|error
+                            string result = requestId + "|" + translation + "|" + error;
                             lua_pushstring(L, result);
-                            LOG_DEBUG("Poll returned: " + requestId + " (credits: " + creditsStr + ")");
+                            LOG_DEBUG("Poll returned: " + requestId);
                         } else {
                             // No results available
                             lua_pushstring(L, "");
@@ -290,13 +286,14 @@ int __fastcall detoured_UnitXP(void* L) {
                         return 1;
                     }
 
-                    // TRANSLATE (synchronous) - For testing
+                    // ----------------------------------------------------------------
+                    // TRANSLATE (synchronous) - For testing/direct use
                     // Args: text, [sourceLang], [targetLang]
+                    // ----------------------------------------------------------------
                     else if (subcmd == "translate") {
                         if (lua_gettop(L) >= 3) {
                             string text{ lua_tostring(L, 3) };
 
-                            // Optional language parameters (default zh->en for backward compat)
                             string sourceLang = "zh";
                             string targetLang = "en";
                             if (lua_gettop(L) >= 5) {
@@ -305,7 +302,7 @@ int __fastcall detoured_UnitXP(void* L) {
                             }
 
                             if (!g_translator || !g_translator->IsInitialized()) {
-                                lua_pushstring(L, "error|translator not initialized");
+                                lua_pushstring(L, "error|LibreTranslate not initialized");
                                 return 1;
                             }
 
@@ -318,8 +315,10 @@ int __fastcall detoured_UnitXP(void* L) {
                             } else {
                                 string error = "error|";
                                 switch (tr) {
-                                    case TranslationResult::NETWORK_ERROR: error += "network error"; break;
-                                    case TranslationResult::API_ERROR: error += "API error"; break;
+                                    case TranslationResult::NETWORK_ERROR:
+                                        error += "LibreTranslate not reachable - is it running?";
+                                        break;
+                                    case TranslationResult::API_ERROR:    error += result.empty() ? "API error" : result; break;
                                     case TranslationResult::ENCODING_ERROR: error += "encoding error"; break;
                                     case TranslationResult::TIMEOUT_ERROR: error += "timeout"; break;
                                     case TranslationResult::INVALID_PARAMS: error += "invalid parameters"; break;
@@ -375,6 +374,13 @@ bool InitializeLuaInterface() {
 
     LOG_INFO("Initializing WoWTranslate Lua interface...");
 
+    // Create the translator and connect to local LibreTranslate instance
+    g_translator = make_unique<TranslationClient>();
+    if (!g_translator->Initialize("127.0.0.1", 5000, false)) {
+        LOG_WARNING("Could not connect to LibreTranslate on startup - will retry when setkey is called");
+        // Don't fail - user may start LibreTranslate later
+    }
+
 #ifdef MINHOOK_AVAILABLE
     // Initialize MinHook
     if (MH_Initialize() != MH_OK) {
@@ -401,7 +407,7 @@ bool InitializeLuaInterface() {
 #endif
 
     g_initialized = true;
-    LOG_INFO("WoWTranslate Lua interface initialization complete");
+    LOG_INFO("WoWTranslate Lua interface initialization complete (LibreTranslate backend)");
     return true;
 }
 
@@ -419,6 +425,11 @@ void CleanupLuaInterface() {
     MH_RemoveHook(reinterpret_cast<LPVOID>(p_UnitXP));
     MH_Uninitialize();
 #endif
+
+    if (g_translator) {
+        g_translator->Cleanup();
+        g_translator.reset();
+    }
 
     g_initialized = false;
     LOG_INFO("WoWTranslate Lua interface cleanup complete");

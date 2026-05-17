@@ -1,5 +1,6 @@
 // translator_core.cpp - Translation functionality for WoWTranslate
-// Connects to WoWTranslate proxy server for translation with credit tracking
+// Connects to a local LibreTranslate instance (http://127.0.0.1:5000)
+// LibreTranslate is free and open-source: https://libretranslate.com
 
 #include <windows.h>
 #include <winhttp.h>
@@ -18,7 +19,74 @@
 
 using namespace std;
 
-// Simple JSON parser for proxy server responses
+// ============================================================================
+// ENCODING HELPERS
+// ============================================================================
+
+// Check if a string is valid UTF-8
+static bool IsValidUTF8(const string& str) {
+    if (str.empty()) return true;
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str.c_str(), -1, nullptr, 0);
+    return size != 0;
+}
+
+// Windows Codepage 936 is GBK (Simplified Chinese). 
+// We use this explicitly instead of CP_ACP because your Windows OS is Spanish,
+// meaning CP_ACP would incorrectly try to read the Chinese bytes as Spanish characters.
+const UINT CHINESE_CODEPAGE = 936;
+
+// Convert Chinese Codepage (GBK) to UTF-8
+static string EnsureUTF8(const string& input) {
+    if (input.empty() || IsValidUTF8(input)) {
+        return input; // Already UTF-8 or empty
+    }
+    
+    // Convert GBK to WideChar (UTF-16)
+    int wideSize = MultiByteToWideChar(CHINESE_CODEPAGE, 0, input.c_str(), -1, nullptr, 0);
+    if (wideSize == 0) return input;
+    
+    wstring wideStr(wideSize, 0);
+    MultiByteToWideChar(CHINESE_CODEPAGE, 0, input.c_str(), -1, &wideStr[0], wideSize);
+    
+    // Convert WideChar to UTF-8
+    int utf8Size = WideCharToMultiByte(CP_UTF8, 0, wideStr.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (utf8Size == 0) return input;
+    
+    string utf8Str(utf8Size, 0);
+    WideCharToMultiByte(CP_UTF8, 0, wideStr.c_str(), -1, &utf8Str[0], utf8Size, nullptr, nullptr);
+    
+    if (!utf8Str.empty() && utf8Str.back() == '\0') {
+        utf8Str.pop_back();
+    }
+    return utf8Str;
+}
+
+// Convert UTF-8 back to Chinese Codepage (GBK)
+static string EnsureACP(const string& input) {
+    if (input.empty()) return input;
+    
+    // We assume the input from LibreTranslate is ALWAYS UTF-8. 
+    // Convert UTF-8 to WideChar (UTF-16)
+    int wideSize = MultiByteToWideChar(CP_UTF8, 0, input.c_str(), -1, nullptr, 0);
+    if (wideSize == 0) return input;
+    
+    wstring wideStr(wideSize, 0);
+    MultiByteToWideChar(CP_UTF8, 0, input.c_str(), -1, &wideStr[0], wideSize);
+    
+    // Convert WideChar to GBK
+    int acpSize = WideCharToMultiByte(CHINESE_CODEPAGE, 0, wideStr.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (acpSize == 0) return input;
+    
+    string acpStr(acpSize, 0);
+    WideCharToMultiByte(CHINESE_CODEPAGE, 0, wideStr.c_str(), -1, &acpStr[0], acpSize, nullptr, nullptr);
+    
+    if (!acpStr.empty() && acpStr.back() == '\0') {
+        acpStr.pop_back();
+    }
+    return acpStr;
+}
+
+// Simple JSON parser for LibreTranslate responses
 class SimpleJsonParser {
 public:
     static string extractField(const string& json, const string& fieldName) {
@@ -67,16 +135,6 @@ public:
             value.pop_back();
         }
         return value;
-    }
-
-    static double extractNumber(const string& json, const string& fieldName) {
-        string value = extractField(json, fieldName);
-        if (value.empty()) return -1;
-        try {
-            return stod(value);
-        } catch (...) {
-            return -1;
-        }
     }
 
 private:
@@ -161,8 +219,7 @@ char g_error_buffer[256] = {0};
 
 TranslationClient::TranslationClient()
     : hSession(nullptr), hConnect(nullptr), initialized(false), running(false),
-      creditsRemaining(-1), serverHost("34.92.64.54.sslip.io"), serverPort(443),
-      provider(TranslationProvider::PROXY) {
+      serverHost("127.0.0.1"), serverPort(5000), useHttps(false) {
 }
 
 TranslationClient::~TranslationClient() {
@@ -170,21 +227,24 @@ TranslationClient::~TranslationClient() {
 }
 
 string TranslationClient::GetServerInfo() const {
-    return string("https://") + serverHost + ":" + to_string(serverPort);
+    string scheme = useHttps ? "https" : "http";
+    return scheme + "://" + serverHost + ":" + to_string(serverPort);
 }
 
-bool TranslationClient::Initialize(const string& key) {
+bool TranslationClient::Initialize(const string& host, int port, bool https) {
     if (initialized) {
         Cleanup();
     }
 
-    apiKey = key;
+    serverHost = host;
+    serverPort = port;
+    useHttps = https;
 
-    LOG_INFO("Initializing translation client");
+    LOG_INFO("Initializing LibreTranslate client");
     LOG_INFO("Server: " + GetServerInfo());
 
     // Initialize WinHTTP
-    hSession = WinHttpOpen(L"WoWTranslate/0.2",
+    hSession = WinHttpOpen(L"WoWTranslate/0.3",
                           WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS,
@@ -208,7 +268,7 @@ bool TranslationClient::Initialize(const string& key) {
                              0);
 
     if (!hConnect) {
-        LOG_ERROR("Failed to connect to server: " + serverHost);
+        LOG_ERROR("Failed to connect to LibreTranslate server: " + serverHost);
         WinHttpCloseHandle(hSession);
         hSession = nullptr;
         return false;
@@ -219,18 +279,8 @@ bool TranslationClient::Initialize(const string& key) {
     workerThread = thread(&TranslationClient::WorkerThreadFunc, this);
 
     initialized = true;
-    LOG_INFO("Translation client initialized successfully");
+    LOG_INFO("LibreTranslate client initialized successfully");
     return true;
-}
-
-bool TranslationClient::InitializeGoogleDirect(const string& googleApiKey) {
-    // Switch to Google Translate direct mode
-    provider = TranslationProvider::GOOGLE_DIRECT;
-    serverHost = "translation.googleapis.com";
-    serverPort = 443;
-
-    LOG_INFO("Switching to Google Direct mode");
-    return Initialize(googleApiKey);
 }
 
 void TranslationClient::Cleanup() {
@@ -254,7 +304,7 @@ void TranslationClient::Cleanup() {
 
     cache.clear();
     initialized = false;
-    LOG_INFO("Translation client cleanup complete");
+    LOG_INFO("LibreTranslate client cleanup complete");
 }
 
 string TranslationClient::UrlEncode(const string& text) {
@@ -322,14 +372,16 @@ static string escapeJsonString(const string& input) {
     return ss.str();
 }
 
-string TranslationClient::HttpsRequest(const string& host, const string& path, const string& postData) {
+// Make an HTTP or HTTPS POST request to LibreTranslate
+string TranslationClient::HttpRequest(const string& /*host*/, const string& path, const string& postData) {
     if (!hConnect) {
         return "";
     }
 
     wstring wPath(path.begin(), path.end());
 
-    DWORD flags = WINHTTP_FLAG_SECURE;  // Always use HTTPS
+    // Use HTTPS flag only when explicitly enabled (not for localhost)
+    DWORD flags = useHttps ? WINHTTP_FLAG_SECURE : 0;
 
     HINTERNET hRequest = WinHttpOpenRequest(hConnect,
                                            L"POST",
@@ -344,7 +396,7 @@ string TranslationClient::HttpsRequest(const string& host, const string& path, c
         return "";
     }
 
-    // Set headers
+    // Set headers — LibreTranslate accepts application/json
     wstring headers = L"Content-Type: application/json\r\n";
     WinHttpAddRequestHeaders(hRequest, headers.c_str(), (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
 
@@ -379,12 +431,16 @@ string TranslationClient::HttpsRequest(const string& host, const string& path, c
     return response;
 }
 
+// Parse the "translatedText" field from a LibreTranslate response
 string TranslationClient::ParseTranslationResponse(const string& jsonResponse) {
-    // Extract translation from proxy server response
-    return SimpleJsonParser::extractField(jsonResponse, "translation");
+    return SimpleJsonParser::extractField(jsonResponse, "translatedText");
 }
 
-// Synchronous translation via proxy server
+// Synchronous translation via LibreTranslate
+// LibreTranslate API: POST /translate
+//   Body: {"q": "text", "source": "zh", "target": "en", "format": "text"}
+//   Success: {"translatedText": "..."}
+//   Error:   {"error": "..."}
 TranslationResult TranslationClient::TranslateText(const string& text, string& result,
                                                    const string& sourceLang, const string& targetLang) {
     if (!initialized) {
@@ -408,86 +464,48 @@ TranslationResult TranslationClient::TranslateText(const string& text, string& r
 
     CleanExpiredCache();
 
-    // Build request based on provider mode
-    string requestBody;
-    string path;
+    // Ensure the text we send to LibreTranslate is proper UTF-8
+    string safeText = EnsureUTF8(text);
 
-    if (provider == TranslationProvider::GOOGLE_DIRECT) {
-        // Google Translate v2 API — key in URL, Google JSON format
-        path = "/language/translate/v2?key=" + apiKey;
-        requestBody = "{";
-        requestBody += "\"q\":\"" + escapeJsonString(text) + "\",";
-        requestBody += "\"source\":\"" + sourceLang + "\",";
-        requestBody += "\"target\":\"" + targetLang + "\",";
-        requestBody += "\"format\":\"text\"";
-        requestBody += "}";
-        LOG_DEBUG("Google Direct: " + text.substr(0, 50) + " (" + sourceLang + " -> " + targetLang + ")");
-    } else {
-        // WoWTranslate proxy server format
-        path = "/api/translate";
-        requestBody = "{";
-        requestBody += "\"apiKey\":\"" + escapeJsonString(apiKey) + "\",";
-        requestBody += "\"text\":\"" + escapeJsonString(text) + "\",";
-        requestBody += "\"from\":\"" + sourceLang + "\",";
-        requestBody += "\"to\":\"" + targetLang + "\"";
-        requestBody += "}";
-        LOG_DEBUG("Proxy: " + text.substr(0, 50) + " (" + sourceLang + " -> " + targetLang + ")");
-    }
+    // Build LibreTranslate request body
+    string path = "/translate";
+    string requestBody = "{";
+    requestBody += "\"q\":\"" + escapeJsonString(safeText) + "\",";
+    requestBody += "\"source\":\"" + sourceLang + "\",";
+    requestBody += "\"target\":\"" + targetLang + "\",";
+    requestBody += "\"format\":\"text\"";
+    requestBody += "}";
+
+    LOG_DEBUG("LibreTranslate: " + safeText.substr(0, 50) + " (" + sourceLang + " -> " + targetLang + ")");
 
     // Make HTTP request
-    string response = HttpsRequest(serverHost, path, requestBody);
+    string response = HttpRequest(serverHost, path, requestBody);
 
     if (response.empty()) {
-        LOG_ERROR("Empty response from translation service");
+        LOG_ERROR("Empty response from LibreTranslate - is it running on " + GetServerInfo() + "?");
         return TranslationResult::NETWORK_ERROR;
     }
 
     LOG_DEBUG("Response: " + response.substr(0, 200));
 
-    // Parse response based on provider
-    string translation;
-
-    if (provider == TranslationProvider::GOOGLE_DIRECT) {
-        // Google error format: {"error":{"code":400,"message":"..."}}
-        string errorMsg = SimpleJsonParser::extractField(response, "message");
-        if (!errorMsg.empty()) {
-            LOG_ERROR("Google API error: " + errorMsg);
-            result = errorMsg;
-            return TranslationResult::API_ERROR;
-        }
-
-        // Google success: {"data":{"translations":[{"translatedText":"..."}]}}
-        translation = SimpleJsonParser::extractField(response, "translatedText");
-        creditsRemaining = 99999;  // Unlimited in direct mode
-    } else {
-        // Proxy error check
-        string error = SimpleJsonParser::extractField(response, "error");
-        if (!error.empty()) {
-            LOG_ERROR("Proxy error: " + error);
-            if (error.find("Insufficient credits") != string::npos) {
-                result = "INSUFFICIENT_CREDITS";
-                return TranslationResult::API_ERROR;
-            }
-            if (error.find("Invalid API key") != string::npos || error.find("Unauthorized") != string::npos) {
-                result = "INVALID_API_KEY";
-                return TranslationResult::API_ERROR;
-            }
-            result = error;
-            return TranslationResult::API_ERROR;
-        }
-
-        translation = ParseTranslationResponse(response);
-
-        double credits = SimpleJsonParser::extractNumber(response, "creditsRemaining");
-        if (credits >= 0) {
-            creditsRemaining = credits;
-        }
-    }
-
-    if (translation.empty()) {
-        LOG_ERROR("Failed to parse translation from response");
+    // Check for error field first
+    string errorMsg = SimpleJsonParser::extractField(response, "error");
+    if (!errorMsg.empty()) {
+        LOG_ERROR("LibreTranslate error: " + errorMsg);
+        result = errorMsg;
         return TranslationResult::API_ERROR;
     }
+
+    // Parse translated text
+    string translation = ParseTranslationResponse(response);
+
+    if (translation.empty()) {
+        LOG_ERROR("Failed to parse translatedText from LibreTranslate response: " + response.substr(0, 200));
+        return TranslationResult::API_ERROR;
+    }
+
+    // Convert the UTF-8 translation back to the WoW client's native codepage (GBK/ANSI)
+    translation = EnsureACP(translation);
 
     // Cache the result locally
     cache[cacheKey] = CacheEntry(translation);
@@ -525,12 +543,6 @@ bool TranslationClient::PollResult(string& requestId, string& translation, strin
     translation = result.translation;
     error = result.error;
 
-    // Append credits info to the result for the Lua side
-    // Format: translation|error|credits
-    if (!translation.empty() || !error.empty()) {
-        // Credits will be appended by the caller in lua_interface
-    }
-
     return true;
 }
 
@@ -566,14 +578,15 @@ void TranslationClient::WorkerThreadFunc() {
             TranslationResult tr = TranslateText(request.text, translation, request.sourceLang, request.targetLang);
 
             if (tr != TranslationResult::SUCCESS) {
-                // Check if translation contains error message
-                if (!translation.empty() && (translation == "INSUFFICIENT_CREDITS" || translation == "INVALID_API_KEY")) {
+                if (!translation.empty()) {
                     error = translation;
                     translation = "";
                 } else {
                     switch (tr) {
-                        case TranslationResult::NETWORK_ERROR: error = "network error"; break;
-                        case TranslationResult::API_ERROR: error = translation.empty() ? "API error" : translation; break;
+                        case TranslationResult::NETWORK_ERROR:
+                            error = "LibreTranslate not reachable - make sure it is running on " + GetServerInfo();
+                            break;
+                        case TranslationResult::API_ERROR: error = "API error"; break;
                         case TranslationResult::ENCODING_ERROR: error = "encoding error"; break;
                         case TranslationResult::TIMEOUT_ERROR: error = "timeout"; break;
                         case TranslationResult::INVALID_PARAMS: error = "invalid parameters"; break;
