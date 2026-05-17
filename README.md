@@ -1,159 +1,270 @@
-# WoWTranslate
+# WoWTranslate — Setup Guide
 
-<p align="center">
-  <strong>Real-time chat translation for World of Warcraft 1.12</strong><br>
-  Break the language barrier on multilingual WoW 1.12 servers
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/WoW-1.12-blue" alt="WoW 1.12">
-  <img src="https://img.shields.io/badge/version-0.12-green" alt="Version 0.12">
-  <img src="https://img.shields.io/github/license/sanjaygbhat/wow-translate" alt="License">
-</p>
+> Translates Chinese chat into English (and English back to Chinese) directly in WoW 1.12 Classic, using **LibreTranslate** — a free, open-source, self-hosted translation engine. No API keys or subscriptions needed.
 
 ---
 
-## ✨ Features
-
-| Feature | Description |
-|---------|-------------|
-| 🌍 **Multi-Language** | Chinese, Japanese, Korean, Russian → English (and reverse) |
-| 📚 **WoW Glossary** | 500+ gaming terms translated correctly ("老克" → "Kel'Thuzad", not "Old gram") |
-| ⚡ **Instant Cache** | Previously seen translations are instant and free |
-| 💬 **Outgoing Translation** | Type in English, send in Chinese (or other languages) |
-| 🔗 **Hyperlink Safe** | Player names, items, and quests stay clickable |
-| 🗺️ **Minimap Button** | One-click access to settings, draggable around the minimap |
-| 📺 **Channel Filtering** | Choose exactly which channels get translated |
-| 💤 **AFK Auto-Pause** | Saves credits by pausing translation while you're AFK |
-
----
-
-## 🚀 Quick Start
-
-### 1. Download
-
-**[⬇️ Download Latest Release](../../releases/latest)**
-
-The download includes everything: DLL + Addon in one package.
-
-### 2. Install
-
-Extract and copy to your WoW folder:
+## How It Works
 
 ```
-YourWoWFolder/
-├── WoW.exe
-├── WoWTranslate.dll        ← From the download
-├── dlls.txt                ← Add "WoWTranslate.dll" to this file
-└── Interface/
-    └── AddOns/
-        └── WoWTranslate/   ← From the download
+WoW Chat (Chinese text)
+       ↓
+  WoW 1.12 Client
+       ↓
+  WoWTranslate.dll   ← injected via dlls.txt
+       ↓  (HTTP POST to localhost)
+  LibreTranslate     ← running on your PC (free)
+       ↓
+  Translated text pushed back into chat
 ```
 
-> **Note:** If `dlls.txt` doesn't exist, create it and add `WoWTranslate.dll` on the first line.
-
-### 3. Get API Key
-
-API keys are distributed by the addon author. Each key comes with credits for translation.
-
-### 4. Configure In-Game
-
-```
-/wt key WT-XXXX-XXXX        Set your API key
-```
-
-**Done!** A minimap button (scroll icon) appears — click it to open settings. Chat messages will now appear translated.
+The DLL intercepts WoW's `UnitXP` function and uses it as a message bus between the Lua addon and the C++ translation engine. LibreTranslate runs locally on port 5000 — nothing leaves your machine.
 
 ---
 
-## 📖 Commands
+## Requirements
 
-| Command | Description |
-|---------|-------------|
-| `/wt show` | Open configuration panel |
-| `/wt on` / `/wt off` | Enable/disable translation |
-| `/wt key <key>` | Set your API key |
-| `/wt status` | Show status and credits |
-| `/wt test 你好` | Test translation |
-| `/wt outgoing on` | Enable outgoing translation |
-| `/wt clearcache` | Clear translation cache |
-
----
-
-## 💰 Pricing
-
-| Rate | Details |
-|------|---------|
-| **$30 / million characters** | ~0.003¢ per character |
-| **Cache hits are FREE** | Repeated messages cost nothing |
-| **Typical usage** | $1-3/month for active players |
-
-Check your balance anytime with `/wt status` or `/wt show`.
+| Requirement | Notes |
+|---|---|
+| Windows 7/10/11 | Any version |
+| Python 3.8+ | For LibreTranslate |
+| Visual Studio 2022 | For building the DLL (C++ workload) |
+| CMake 3.20+ | For building the DLL |
+| WoW 1.12 client | With a DLL loader (e.g. `dlls.txt` method) |
+| ~200 MB disk space | For zh↔en language models |
 
 ---
 
-## 🔧 How It Works
+## Part 1 — LibreTranslate Setup
 
-```
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│  Glossary   │ →  │    Cache    │ →  │  Translate  │
-│  (instant)  │    │   (free)    │    │  (credits)  │
-└─────────────┘    └─────────────┘    └─────────────┘
+### Step 1: Install Python
+
+Download Python 3.8 or newer from **https://www.python.org/downloads/**
+
+> [!IMPORTANT]
+> During installation, **check "Add Python to PATH"** — this is required for the startup script to work.
+
+Verify it's working:
+
+```powershell
+python --version
+# Should print: Python 3.x.x
 ```
 
-1. **Glossary** — WoW terms translated instantly (raids, bosses, slang)
-2. **Cache** — Seen before? Instant and free
-3. **API** — New text uses credits
+### Step 2: Run the Startup Script
 
----
+The easiest way — just **double-click `start_translate.bat`** in the project folder.
 
-## 🎮 Language Settings
+It will automatically:
+1. Check that Python is installed
+2. Install `libretranslate` via pip if not already present
+3. Download the Chinese ↔ English language models (~150 MB, **one-time download**)
+4. Start the LibreTranslate server on `http://127.0.0.1:5000`
 
-Open settings with `/wt show`:
+> [!NOTE]
+> The **first run** will take several minutes to download the language models. Subsequent launches are fast (10–30 seconds to load models into memory).
 
-- **Incoming**: What language to translate FROM (Chinese, Japanese, Korean, Russian)
-- **Outgoing**: Enable translation for Say, Party, Guild, Whisper, etc.
-- **Channel Filtering**: Toggle individual channels (Say, Yell, Whisper, Party, Guild, Raid, Battleground, World/Local) for both incoming and outgoing
-- **AFK Pause**: Translation pauses while AFK to save credits (on by default, configurable)
+### Step 3: Verify LibreTranslate is Running
 
----
+Open a new terminal and run:
 
-## ❓ Troubleshooting
-
-| Problem | Solution |
-|---------|----------|
-| DLL not loading | Ensure `WoWTranslate.dll` is next to `WoW.exe` and listed in `dlls.txt` |
-| "Out of credits" | Your API key needs more credits — contact whoever provided your key |
-| No translations | Run `/wt status` to check DLL loaded, then `/wt test 你好` |
-| Launcher issues | Run `WoW.exe` directly instead of through a launcher |
-
----
-
-## 🛠️ Building from Source
-
-<details>
-<summary>For contributors</summary>
-
-**Requirements:** Windows, Visual Studio 2022, CMake 3.20+
-
-```bash
-cd dll && mkdir build && cd build
-cmake .. -G "Visual Studio 17 2022" -A Win32
-cmake --build . --config Release
+```powershell
+curl -X POST http://127.0.0.1:5000/translate `
+  -H "Content-Type: application/json" `
+  -d "{\"q\":\"你好世界\",\"source\":\"zh\",\"target\":\"en\"}"
 ```
 
-Output: `dll/build/bin/Release/WoWTranslate.dll`
+Expected response:
 
-</details>
+```json
+{"translatedText": "Hello World"}
+```
 
----
-
-## 📄 License
-
-MIT License
+If you see that, LibreTranslate is working correctly. ✅
 
 ---
 
-<p align="center">
-  <sub>Made for the WoW 1.12 community</sub>
-</p>
+## Part 2 — Build the DLL
+
+The DLL must be compiled for 32-bit since WoW 1.12 is a 32-bit application.
+
+### Requirements
+
+- **Visual Studio 2022** with the **"Desktop development with C++"** workload
+  - Download: https://visualstudio.microsoft.com/downloads/
+- **CMake 3.20+**
+  - Download: https://cmake.org/download/ (check "Add to PATH" during install)
+
+### Build Steps
+
+1. Open a **Developer Command Prompt for VS 2022** (search it in Start Menu), or a regular PowerShell if CMake is in PATH.
+
+2. Navigate to the DLL folder and run the build script:
+
+```powershell
+cd c:\path\to\wow-translate\dll
+build.bat
+```
+
+3. The compiled DLL will be at:
+
+```
+dll\build\bin\Release\WoWTranslate.dll
+```
+
+---
+
+## Part 3 — Install the Addon
+
+### Step 1: Copy the DLL
+
+Copy `WoWTranslate.dll` into your **WoW game folder** (same directory as `WoW.exe`):
+
+```
+C:\World of Warcraft\WoWTranslate.dll
+```
+
+### Step 2: Register the DLL
+
+Add `WoWTranslate.dll` to your DLL loader list. The exact method depends on your setup:
+
+**`dlls.txt` method** (most common for 1.12 private servers):
+
+Open `dlls.txt` in the WoW folder and add a line:
+
+```
+WoWTranslate.dll
+```
+
+### Step 3: Copy the Addon
+
+Copy the entire `WoWTranslate` addon folder into your WoW AddOns directory:
+
+```
+Source:      wow-translate\Interface\AddOns\WoWTranslate\
+Destination: C:\World of Warcraft\Interface\AddOns\WoWTranslate\
+```
+
+---
+
+## Part 4 — In-Game Setup
+
+### Enable the Addon
+
+1. Launch WoW
+2. At the character select screen, click **"AddOns"**
+3. Make sure **WoWTranslate** is checked/enabled
+4. Log in
+
+### Open the Config Panel
+
+Type in chat:
+
+```
+/wt config
+```
+
+The configuration window will open. You should see:
+
+- **Translation Backend:** `Free (LibreTranslate)` ✅
+- **LibreTranslate URL:** `(default localhost)` — leave empty to use `127.0.0.1:5000`
+
+### Configure Translation
+
+| Setting | Recommended Value |
+|---|---|
+| Enable Incoming Translation | ✅ Checked |
+| From | Chinese |
+| To | English |
+| Enable Outgoing Translation | Optional (translates your English back to Chinese) |
+| Channels | Check: Say, Yell, Whisper, Party |
+
+Click **Save**.
+
+---
+
+## Daily Usage
+
+Every time you want to play with translation enabled:
+
+1. **Double-click `start_translate.bat`** to start the LibreTranslate server
+2. Launch WoW normally
+3. Keep the LibreTranslate terminal window open while playing
+4. When done playing, close the LibreTranslate window
+
+> [!TIP]
+> You can minimize the LibreTranslate window — it doesn't need to be visible, just running.
+
+---
+
+## Troubleshooting
+
+### "DLL not available" message in WoW
+
+The DLL isn't loaded. Check:
+- `WoWTranslate.dll` is in the WoW folder (next to `WoW.exe`)
+- `WoWTranslate.dll` is listed in `dlls.txt`
+- You built the DLL correctly for 32-bit
+
+### Translations not appearing
+
+- Make sure LibreTranslate is running (`start_translate.bat` window is open)
+- Check the Translation Backend in `/wt config` shows `Free (LibreTranslate)`
+- Try typing `/wt status` in chat for a status report
+- Make sure the correct channels are checked in config (e.g., SAY, YELL, PARTY)
+
+### LibreTranslate fails to start
+
+If `start_translate.bat` crashes with a Python error:
+
+```powershell
+# Run manually to see the full error
+python -m pip install -U libretranslate
+libretranslate --load-only en,zh
+```
+
+### Models download fails
+
+If the language model download fails (no internet, firewall):
+
+```powershell
+python -c "
+import argostranslate.package
+argostranslate.package.update_package_index()
+pkgs = argostranslate.package.get_available_packages()
+zh_en = [p for p in pkgs if p.from_code=='zh' and p.to_code=='en']
+en_zh = [p for p in pkgs if p.from_code=='en' and p.to_code=='zh']
+for p in zh_en + en_zh:
+    print(f'Installing {p.from_code}->{p.to_code}...')
+    p.install()
+print('Done!')
+"
+```
+
+### Translation quality
+
+LibreTranslate uses offline neural models (Argos Translate). Quality is good for common Chinese↔English phrases and WoW game terminology but may not match Google Translate on complex sentences.
+
+---
+
+## File Reference
+
+```
+wow-translate/
+├── start_translate.bat          ← Double-click to start LibreTranslate
+├── dll/
+│   ├── build.bat                ← Build the DLL (requires VS2022 + CMake)
+│   ├── include/
+│   │   └── translator_core.h   ← LibreTranslate client header
+│   └── src/
+│       ├── translator_core.cpp  ← HTTP client, LibreTranslate API calls
+│       └── lua_interface.cpp    ← WoW UnitXP hook, Lua ↔ C++ bridge
+└── Interface/AddOns/WoWTranslate/
+    ├── WoWTranslate.toc
+    ├── WoWTranslate.lua         ← Main addon, chat hooks
+    ├── WoWTranslate_API.lua     ← DLL communication, polling
+    ├── WoWTranslate_Cache.lua   ← Lua-side translation cache
+    ├── WoWTranslate_Config.lua  ← Config UI panel
+    ├── WoWTranslate_Glossary.lua
+    └── WoWTranslate_Minimap.lua ← Minimap button
+```
